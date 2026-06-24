@@ -1,0 +1,29 @@
+{
+  "rootGroups": [
+    {
+      "name": "bi",
+      "softMemoryLimit": "30%",
+      "maxQueued": 50,
+      "hardConcurrencyLimit": 10,
+      "schedulingPolicy": "fair"
+    },
+    {
+      "name": "adhoc",
+      "softMemoryLimit": "50%",
+      "maxQueued": 20,
+      "hardConcurrencyLimit": 4
+    },
+    {
+      "name": "jupyter",
+      "softMemoryLimit": "20%",
+      "maxQueued": 10,
+      "hardConcurrencyLimit": 2
+    }
+  ],
+  "selectors": [
+    { "user": "metabase", "group": "bi" },
+    { "user": "superset", "group": "bi" },
+    { "source": ".*jupyter.*", "group": "jupyter" },
+    { "group": "adhoc" }
+  ]
+}

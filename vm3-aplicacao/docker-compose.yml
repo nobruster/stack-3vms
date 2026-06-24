@@ -1,0 +1,96 @@
+# =====================================================================
+# VM3 - CAMADA DE APLICAÇÃO  (8 cores / 256GB / 5TB)
+# Trino (consulta SQL) + Metabase + Superset.
+# CPU é o recurso escasso -> cpus por container + resource groups (CRÍTICO 3).
+# Metadados de Metabase/Superset ficam no Postgres da VM1 (via PgBouncer).
+# =====================================================================
+x-restart: &restart unless-stopped
+
+services:
+  # -------- Trino: query engine (180G heap nos 256GB da VM3) --------
+  trino:
+    image: trinodb/trino:476   # >=470 p/ S3 nativo (fs.s3.enabled)
+    container_name: vm3-trino
+    restart: *restart
+    env_file: .env
+    environment:
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - ./config/trino/node.properties:/etc/trino/node.properties:ro
+      - ./config/trino/jvm.config:/etc/trino/jvm.config:ro
+      - ./config/trino/config.properties:/etc/trino/config.properties:ro
+      - ./config/trino/resource-groups.json:/etc/trino/resource-groups.json:ro
+      - ./config/trino/catalog:/etc/trino/catalog:ro
+    ports:
+      - "8080:8080"
+    cpus: 5.0               # deixa ~3 cores p/ os 2 BI + OS
+    mem_limit: 200g
+    mem_reservation: 150g
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/v1/info"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    networks: [app]
+
+  # -------- Metabase --------
+  metabase:
+    image: metabase/metabase:latest
+    container_name: vm3-metabase
+    restart: *restart
+    env_file: .env
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_DBNAME: metabase
+      MB_DB_PORT: ${PGBOUNCER_PORT}
+      MB_DB_HOST: ${PGBOUNCER_HOST}
+      MB_DB_USER: metabase
+      MB_DB_PASS: ${METABASE_DB_PASSWORD}
+    ports:
+      - "3000:3000"
+    cpus: 0.75
+    mem_limit: 8g
+    depends_on:
+      trino: { condition: service_healthy }
+    networks: [app]
+
+  # -------- Superset + Redis (cache/rate-limit) --------
+  redis:
+    image: redis:7-alpine
+    container_name: vm3-redis
+    restart: *restart
+    mem_limit: 1g
+    networks: [app]
+
+  superset:
+    image: apache/superset:latest
+    container_name: vm3-superset
+    restart: *restart
+    env_file: .env
+    environment:
+      SUPERSET_CONFIG_PATH: /app/superset_config.py
+      PGBOUNCER_HOST: ${PGBOUNCER_HOST}
+      PGBOUNCER_PORT: ${PGBOUNCER_PORT}
+    volumes:
+      - ./config/superset/superset_config.py:/app/superset_config.py:ro
+    command: >
+      bash -c "pip install psycopg2-binary trino redis &&
+               superset db upgrade &&
+               superset fab create-admin --username $$SUPERSET_ADMIN_USER
+                 --password $$SUPERSET_ADMIN_PASSWORD --firstname admin
+                 --lastname admin --email admin@local || true &&
+               superset init &&
+               gunicorn -w 4 -b 0.0.0.0:8088 'superset.app:create_app()'"
+    ports:
+      - "8088:8088"
+    cpus: 0.75
+    mem_limit: 8g
+    depends_on:
+      redis: { condition: service_started }
+      trino: { condition: service_healthy }
+    networks: [app]
+
+networks:
+  app:
+    driver: bridge

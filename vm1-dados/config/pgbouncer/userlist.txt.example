@@ -1,0 +1,7 @@
+; Um par "usuario" "hash-scram" por linha. Gere cada hash com:
+;   psql -At -c "SELECT rolname, rolpassword FROM pg_authid WHERE rolname='hive'"
+; e cole o valor SCRAM-SHA-256$... aqui. NÃO commitar este arquivo preenchido.
+"hive"     "SCRAM-SHA-256$..."
+"airflow"  "SCRAM-SHA-256$..."
+"metabase" "SCRAM-SHA-256$..."
+"superset" "SCRAM-SHA-256$..."

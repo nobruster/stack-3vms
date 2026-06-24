@@ -1,0 +1,103 @@
+# =====================================================================
+# VM2 - CAMADA DE PROCESSAMENTO  (12 cores / 128GB / 20TB)
+# Spark (master+worker) + Jupyter (driver interativo) + spark-edge (driver batch).
+# Imagens: apache/spark (Bitnami saiu do Docker Hub em 2025).
+# Worker 8c/72g -> sobra p/ os drivers (Jupyter + edge) + master + OS.
+# =====================================================================
+x-restart: &restart unless-stopped
+
+# Credenciais MinIO (root) p/ uso interativo. Jobs batch (edge) sobrescrevem
+# por --conf com a chave scoped do pipeline; os executors herdam do --conf.
+x-s3-env: &s3-env
+  AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+  AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+
+services:
+  spark-master:
+    build: ./config/spark
+    image: lakehouse/spark:3.5.3
+    container_name: vm2-spark-master
+    restart: *restart
+    env_file: .env
+    environment: *s3-env
+    entrypoint: ["/opt/spark/bin/spark-class"]
+    command: ["org.apache.spark.deploy.master.Master", "--host", "spark-master", "--port", "7077", "--webui-port", "8080"]
+    volumes:
+      - ./config/spark/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+    ports:
+      - "7077:7077"
+      - "8081:8080"        # UI do master
+    cpus: 1
+    mem_limit: 2g
+    networks: [compute]
+
+  spark-worker:
+    build: ./config/spark
+    image: lakehouse/spark:3.5.3
+    container_name: vm2-spark-worker
+    restart: *restart
+    env_file: .env
+    environment: *s3-env
+    entrypoint: ["/opt/spark/bin/spark-class"]
+    command: ["org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077", "--cores", "${SPARK_WORKER_CORES}", "--memory", "${SPARK_WORKER_MEMORY}", "--webui-port", "8081"]
+    volumes:
+      - ./config/spark/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+      - spark-tmp:/data/spark-tmp        # spill no volume de 20TB
+    cpus: 8
+    mem_limit: 78g
+    depends_on:
+      spark-master: { condition: service_started }
+    networks: [compute]
+
+  # -------- Jupyter: driver PySpark interativo (client mode) --------
+  jupyter:
+    image: quay.io/jupyter/pyspark-notebook:spark-3.5.3
+    container_name: vm2-jupyter
+    restart: *restart
+    env_file: .env
+    environment:
+      <<: *s3-env
+      JUPYTER_ENABLE_LAB: "yes"
+    volumes:
+      - ./notebooks:/home/jovyan/work
+      - ./config/spark/spark-defaults.conf:/usr/local/spark/conf/spark-defaults.conf:ro
+      - spark-tmp:/data/spark-tmp        # driver precisa do local.dir
+    ports:
+      - "8888:8888"
+    cpus: 2
+    mem_limit: 20g
+    depends_on:
+      spark-master: { condition: service_started }
+    command: >
+      start-notebook.sh
+      --NotebookApp.token='${JUPYTER_TOKEN}'
+      --NotebookApp.allow_origin='*'
+    networks: [compute]
+
+  # -------- spark-edge: nó de submissão p/ o Airflow (SSH -> spark-submit) --------
+  spark-edge:
+    build: ./config/spark-edge
+    container_name: vm2-spark-edge
+    restart: *restart
+    env_file: .env
+    # SEM credencial baseline: cada job batch traz a sua chave scoped via --conf,
+    # que propaga driver->executors. Impede jobs rodarem com a root do MinIO.
+    volumes:
+      - ./config/spark/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+      - ./config/ssh/airflow.pub:/keys/airflow.pub:ro
+      - ./jobs:/opt/jobs:ro
+      - spark-tmp:/data/spark-tmp
+    ports:
+      - "2222:22"
+    cpus: 2
+    mem_limit: 18g
+    depends_on:
+      spark-master: { condition: service_started }
+    networks: [compute]
+
+volumes:
+  spark-tmp:
+
+networks:
+  compute:
+    driver: bridge
